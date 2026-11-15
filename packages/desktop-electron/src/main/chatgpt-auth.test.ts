@@ -4,6 +4,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, test, vi } from "vitest"
 import { LocalCredentialProvider } from "@deepseek-ai/dsh-credentials-local"
+import { credentialKey } from "@deepseek-ai/dsh-credentials"
+import { createChatGptEngine } from "../../resources/dsh/chatgpt/lib/engine.js"
 
 const fromDesktop = createRequire(import.meta.url)
 const fromDsh = createRequire(fromDesktop.resolve("@deepseek-ai/dsh/package.json"))
@@ -84,7 +86,7 @@ test("device authorization through the real gateway stores a grant readable by t
       "https://auth.openai.com/api/accounts/deviceauth/token",
       "https://auth.openai.com/oauth/token",
     ])
-    const key = adapter.recordKeyFor("openai-codex")
+    const key = credentialKey("llm-pi-ai", "openai-codex")
     const record = await ctx.credentials.readRecord(key)
     expect(record.kind).toBe("grant")
     expect(record.payload).toMatchObject({ type: "oauth", access: accessToken, refresh: "test-refresh", accountId: "test-account" })
@@ -104,6 +106,71 @@ test("device authorization through the real gateway stores a grant readable by t
     expect(await ctx.credentials.readRecord(key)).toBeUndefined()
   } finally {
     await ctx.fiber.dispose()
+    rmSync(directory, { recursive: true, force: true })
+  }
+}, 15_000)
+
+// A harness upgrade must reuse the saved Codex grant, not send the user back
+// through OAuth. Only synthetic credentials in a fresh temporary store are used.
+test("a persisted rc.4-format Codex grant survives reopening without reauthorization", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "pawwork-chatgpt-saved-grant-"))
+  const path = join(directory, "credentials.yaml")
+  const key = credentialKey("llm-pi-ai", "openai-codex")
+  const accessToken = `test.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "saved-test-account" } })).toString("base64url")}.test`
+  const savedGrant = {
+    kind: "grant",
+    payload: { type: "oauth", access: accessToken, refresh: "saved-test-refresh", accountId: "saved-test-account", expires: Date.now() + 3_600_000 },
+  }
+  const writer = new Context()
+  const reader = new Context()
+  let writerDisposed = false
+  let modelAdapter: any
+  const noop = () => {}
+  reader.provide("llm", {
+    registerAdapter: (_routes: string[], adapter: unknown) => { modelAdapter = adapter; return { replace: noop } },
+    registerConfigurableProviders: () => ({ replace: noop }),
+    registerModelDiscovery: noop,
+  })
+  const requests: string[] = []
+  vi.stubGlobal("fetch", async (input: string, init: RequestInit) => {
+    requests.push(input)
+    // Any device login, browser login, token exchange or refresh is a failure.
+    expect(input).toBe("https://chatgpt.com/backend-api/codex/responses")
+    expect(init.method).toBe("POST")
+    const headers = new Headers(init.headers)
+    expect(headers.get("authorization")).toBe(`Bearer ${accessToken}`)
+    expect(headers.get("chatgpt-account-id")).toBe("saved-test-account")
+    const events = [
+      { type: "response.created", response: { id: "saved-grant-response", status: "in_progress", output: [] } },
+      { type: "response.completed", response: { id: "saved-grant-response", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 0, total_tokens: 1 } } },
+    ]
+    return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } })
+  })
+  try {
+    await writer.plugin(LocalCredentialProvider, { path, watch: false })
+    await writer.credentials.modifyRecord(key, async () => savedGrant)
+    await writer.fiber.dispose()
+    writerDisposed = true
+
+    await reader.plugin(LocalCredentialProvider, { path, watch: false })
+    await reader.plugin(AuthorizationService)
+    const adapter = await import(fromWeb.resolve("@deepseek-ai/dsh-llm-pi-ai"))
+    await reader.plugin(adapter as never, { providers: { "openai-codex": { transport: "sse" } } })
+    const engine = createChatGptEngine({ authorization: reader.authorization, credentials: reader.credentials, key })
+    expect((await engine.status()).configured).toBe(true)
+    expect(await reader.credentials.readRecord(key)).toEqual(savedGrant)
+    const models = await modelAdapter.listModels("openai-codex")
+    expect(models.length).toBeGreaterThan(0)
+    const prepared = await modelAdapter.prepareCall("openai-codex", models[0].id)
+    const chunks = []
+    for await (const chunk of prepared.stream({ provider: "openai-codex", model: models[0].id, messages: [{ role: "user", content: [{ type: "text", text: "Hello" }] }] })) chunks.push(chunk)
+    expect(chunks.length).toBeGreaterThan(0)
+    expect(requests).toEqual(["https://chatgpt.com/backend-api/codex/responses"])
+    expect(await reader.credentials.readRecord(key)).toEqual(savedGrant)
+    expect(JSON.stringify(await engine.status())).not.toContain(accessToken)
+  } finally {
+    if (!writerDisposed) await writer.fiber.dispose()
+    await reader.fiber.dispose()
     rmSync(directory, { recursive: true, force: true })
   }
 }, 15_000)

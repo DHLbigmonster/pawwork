@@ -1,0 +1,54 @@
+diff --git a/lib/index.js b/lib/index.js
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -426,7 +426,8 @@
+ 	vercelGatewayRouting: "withhold",
+ 	zaiToolStream: "withhold",
+ 	supportsOpenAIGrammarTools: "withhold",
+-	sendSessionAffinityHeaders: "withhold",
++	// Completions routes must be able to request session-affinity headers.
++	sendSessionAffinityHeaders: "offer",
+ 	supportsMidConvoSystemMessages: "withhold",
+ 	supportsMidConvoToolAdditions: "withhold",
+ 	sessionAffinityFormat: "withhold"
+@@ -664,6 +665,10 @@
+ */
+ function resolveRouteModels(request, validation = "strict") {
+ 	const { provider } = request;
++	// OpenCode Go requires a conversation id on every Completions request.
++	if (provider === "opencode-go" && request.compat?.sendSessionAffinityHeaders === void 0) {
++		request = { ...request, compat: { ...request.compat, sendSessionAffinityHeaders: true } };
++	}
+ 	const defaults = catalogModels(provider);
+ 	const providerBaseUrl = catalogProvider(provider)?.baseUrl;
+ 	const configured = request.models ?? [];
+@@ -2019,7 +2024,12 @@
+ 		const profile = this.profileOf(snapshot, provider);
+ 		const failure = profile.modelErrors.get(model) ?? (profile.piProvider === void 0 ? profile.catalogError : void 0);
+ 		if (failure !== void 0) throw new LlmError(failure, "INVALID_CONFIG");
+-		const resolved = snapshot.models.getModel(provider, model);
++		let resolved = snapshot.models.getModel(provider, model);
++		// DeepSeek still serves these saved aliases as its canonical Flash model.
++		if (resolved === void 0 && provider === "deepseek" && (model === "deepseek-v4-flash" || model === "deepseek-v4-flash-vision-exp")) {
++			const canonical = snapshot.models.getModel(provider, "deepseek-flash");
++			if (canonical !== void 0 && new URL(canonical.baseUrl).origin === "https://api.deepseek.com") resolved = canonical;
++		}
+ 		if (resolved === void 0) throw new LlmError(`pi-ai provider "${provider}" has no configured model "${model}"`, "UNKNOWN_MODEL");
+ 		return resolved;
+ 	}
+@@ -2313,10 +2323,14 @@
+ 			}
+ 			return mine;
+ 		},
+-		async modify(providerId, mutate) {
++		async modify(providerId, mutate, options) {
+ 			if (!isCredentialKeySegment(providerId)) throw new LlmError(`llm-pi-ai: provider id "${providerId}" cannot address a stored credential record (a record id is a lowercase hyphenated identifier); authenticate this route through apiKeyEnv instead of a stored credential`, "UNSTORABLE_PROVIDER_ID");
++			options?.signal?.throwIfAborted();
+ 			return toPiCredential(await writableStore(ctx).modifyRecord(recordKeyFor(providerId), async (current) => {
++				// A cancelled login may have waited behind another credential writer.
++				options?.signal?.throwIfAborted();
+ 				const next = await mutate(toPiCredential(current));
++				options?.signal?.throwIfAborted();
+ 				return next === void 0 ? void 0 : toRecord(next);
+ 			}));
+ 		},

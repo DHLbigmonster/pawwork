@@ -100,11 +100,14 @@ export function createDshSessionImporter(ctx, onPersisted = () => {}) {
         await handle.append(session.snapshotEvents().slice(storedCount));
         const detach = ctx.sessions.enter(session);
         try {
+          // Newer DSH keeps an entered session read-only until its creation
+          // announcement completes. Publish before appending the title, so the
+          // normal projection and persistence listeners observe that event.
+          ctx.sessions.announce(session);
           ctx.sessionTitle.rename(session, imported.title);
           await ctx.sessions.flush(session);
           // Imported sessions are cold after this lifecycle; the status RPC
           // below still supplies the later authoritative sidebar refresh.
-          ctx.sessions.announce(session);
         } finally {
           detach();
         }

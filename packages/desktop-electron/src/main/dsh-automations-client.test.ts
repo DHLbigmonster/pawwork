@@ -41,7 +41,8 @@ function textOf(tree: unknown) {
 const primitives = {
   Button: primitive("button"), Input: primitive("PrimitiveInput"),
   Modal: primitive("div"), Pill: primitive("button"), StateDot: primitive("span"),
-  useAnchoredPosition: () => null, useDismissOnOutsidePointer: () => {},
+  // Match 0.2.2's public API: the removed useAnchoredPosition must not be mocked back in.
+  useDismissOnOutsidePointer: () => {},
   IconChevronLeftOutlineRegular: "IconChevronLeftOutlineRegular", IconChevronRightOutlineRegular: "IconChevronRightOutlineRegular",
   IconChevronDownOutlineRegular: "IconChevronDownOutlineRegular",
   IconCheckOutlineRegular: "IconCheckOutlineRegular",
@@ -123,6 +124,7 @@ describe("PawWork DSH Automations client", () => {
         return {
           createElement,
           useEffect: () => {},
+          useLayoutEffect: () => {},
           useRef: <T>(value: T) => ({ current: value }),
           useState: <T>(value: T) => [value, () => {}],
         }
@@ -182,6 +184,7 @@ describe("PawWork DSH Automations client", () => {
         return {
           createElement,
           useEffect: () => {},
+          useLayoutEffect: () => {},
           useRef: <T>(value: T) => ({ current: value }),
           useState: <T>(value: T) => {
             stateCall += 1
@@ -243,6 +246,7 @@ describe("PawWork DSH Automations client", () => {
         return {
           createElement,
           useEffect: () => {},
+          useLayoutEffect: () => {},
           useRef: <T>(value: T) => ({ current: value }),
           useState: <T>(value: T) => {
             stateCall += 1
@@ -316,6 +320,7 @@ describe("PawWork DSH Automations client", () => {
           return {
             createElement,
             useEffect: () => {},
+          useLayoutEffect: () => {},
             useRef: <T>(value: T) => ({ current: value }),
             useState: <T>(value: T) => {
               stateCall += 1
@@ -373,6 +378,7 @@ describe("PawWork DSH Automations client", () => {
         return {
           createElement,
           useEffect: () => {},
+          useLayoutEffect: () => {},
           useRef: <T>(value: T) => ({ current: value }),
           useState: <T>(value: T) => {
             stateCall += 1
@@ -539,6 +545,7 @@ describe("PawWork DSH Automations client", () => {
         return {
           createElement,
           useEffect: () => {},
+          useLayoutEffect: () => {},
           useRef: <T>(value: T) => ({ current: value }),
           useState: <T>(value: T) => {
             stateCall += 1
@@ -651,6 +658,7 @@ describe("PawWork DSH Automations client", () => {
         return {
           createElement,
           useEffect: () => {},
+          useLayoutEffect: () => {},
           useRef: <T>(value: T) => ({ current: value }),
           useState: <T>(value: T) => {
             stateCall += 1
@@ -716,6 +724,7 @@ describe("PawWork DSH Automations client", () => {
         return {
           createElement,
           useEffect: () => {},
+          useLayoutEffect: () => {},
           useRef: <T>(value: T) => ({ current: value }),
           useState: <T>(value: T) => {
             stateCall += 1
@@ -756,6 +765,99 @@ describe("PawWork DSH Automations client", () => {
     expect(stateWrites).toContainEqual(expect.stringContaining("session registry is stale"))
   })
 
+  test.each([
+    [{ left: 80, top: 100, bottom: 132 }, { left: 80, top: 136 }],
+    [{ left: 710, top: 560, bottom: 592 }, { left: 528, top: 310 }],
+  ])("positions the calendar within the viewport and cleans up its listeners for %j", (rect, expected) => {
+    const listeners = new Map<string, (event: unknown) => void>()
+    const focusTrigger = vi.fn()
+    const anchor = {
+      getBoundingClientRect: () => rect,
+      querySelector: () => ({ focus: focusTrigger }),
+      contains: () => false,
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }
+    const panel = { offsetWidth: 260, offsetHeight: 246 }
+    const addWindowListener = vi.fn()
+    const removeWindowListener = vi.fn()
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    const document = {
+      ...fakeDocument("en"),
+      addEventListener: (name: string, callback: (event: unknown) => void) => listeners.set(name, callback),
+      removeEventListener: vi.fn(),
+    }
+    const definition = loadDshClientModule(resolve(automationsRoot, "lib/client.js"), {
+      document,
+      window: { innerWidth: 800, innerHeight: 600, addEventListener: addWindowListener, removeEventListener: removeWindowListener },
+      ResizeObserver: class { observe = observe; disconnect = disconnect },
+    })
+    const definitionData = {
+      id: "calendar-test", title: "Calendar", prompt: "Test", revision: 1, paused: true,
+      context: "fresh", cwd: "/tmp/workspace", model: { provider: "acme", model: "test" },
+      timezone: "UTC", kind: "oneshot", fireAt: Date.now() + 86_400_000, recentRuns: [],
+    }
+    let field: ((props: Record<string, unknown>) => unknown) | undefined
+    let renderingField = false
+    let stateCall = 0
+    let refCall = 0
+    let placement: unknown = null
+    const openWrites: unknown[] = []
+    const cleanups: Array<() => void> = []
+    const plugin = definition.factory((name) => {
+      if (name === "react") return {
+        createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => {
+          if (typeof type === "function" && type.name === "DateField") {
+            field = type as typeof field
+            return { type: "DateField", props }
+          }
+          return createElement(type, props, ...children)
+        },
+        useRef: <T>(value: T) => ({ current: renderingField ? (++refCall === 1 ? anchor : panel) : value }),
+        useState: <T>(value: T) => {
+          stateCall += 1
+          if (!renderingField) {
+            if (stateCall === 1) return [{ definitions: [definitionData] }, () => {}]
+            if (stateCall === 2) return [definitionData.id, () => {}]
+            return [value, () => {}]
+          }
+          if (stateCall === 1) return [true, (next: unknown) => openWrites.push(next)]
+          if (stateCall === 3) return [placement, (next: unknown) => { placement = next }]
+          return [value, () => {}]
+        },
+        useEffect: (effect: () => (() => void) | undefined) => {
+          if (renderingField) { const cleanup = effect(); if (cleanup) cleanups.push(cleanup) }
+        },
+        useLayoutEffect: (effect: () => (() => void) | undefined) => {
+          if (renderingField) { const cleanup = effect(); if (cleanup) cleanups.push(cleanup) }
+        },
+      }
+      if (name === "@deepseek-ai/dsh-client-ui-primitives") return primitives
+      throw new Error(`unexpected dependency: ${name}`)
+    })
+    settingsSectionOf(plugin)({ close: () => {}, useWorkspaces: () => ({ items: [] }) })
+    expect(field).toBeTypeOf("function")
+    renderingField = true
+    stateCall = 0
+    field!({ label: "Run date", value: "2030-01-15", onChange: vi.fn() })
+    expect(placement).toMatchObject({ ...expected, maxWidth: 776, maxHeight: 576, overflowY: "auto" })
+    expect(observe).toHaveBeenCalledWith(anchor)
+    expect(observe).toHaveBeenCalledWith(panel)
+    expect(addWindowListener).toHaveBeenCalledWith("scroll", expect.any(Function), true)
+    expect(addWindowListener).toHaveBeenCalledWith("resize", expect.any(Function))
+    const event = { key: "Escape", preventDefault: vi.fn(), stopPropagation: vi.fn() }
+    listeners.get("keydown")!(event)
+    expect(openWrites).toEqual([false])
+    expect(event.preventDefault).toHaveBeenCalledOnce()
+    expect(event.stopPropagation).toHaveBeenCalledOnce()
+    expect(focusTrigger).toHaveBeenCalledOnce()
+    for (const cleanup of cleanups) cleanup()
+    expect(disconnect).toHaveBeenCalledOnce()
+    expect(removeWindowListener).toHaveBeenCalledWith("scroll", expect.any(Function), true)
+    expect(removeWindowListener).toHaveBeenCalledWith("resize", expect.any(Function))
+    expect(document.removeEventListener).toHaveBeenCalledWith("keydown", expect.any(Function), true)
+  })
+
   // The browser's own datetime picker is neither themed nor placed inside the settings panel, so a
   // one-shot schedule is edited as a themed date field plus a time field. Splitting the value is
   // where it can silently drift: half the timestamp is written by each control.
@@ -779,6 +881,7 @@ describe("PawWork DSH Automations client", () => {
         return {
           createElement,
           useEffect: () => {},
+          useLayoutEffect: () => {},
           useRef: <T>(value: T) => ({ current: value }),
           useState: <T>(value: T) => {
             stateCall += 1

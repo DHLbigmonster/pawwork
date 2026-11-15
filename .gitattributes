@@ -1,0 +1,3 @@
+# Unified-diff context has a leading space before upstream tab indentation.
+# It must remain byte-for-byte applicable; check whitespace in source, not hunks.
+patches/*.patch -whitespace

@@ -2,7 +2,7 @@ import z from '@deepseek-ai/schemastery';
 import { credentialRef, isCredentialRefName } from '@deepseek-ai/dsh-credentials';
 import { WebError } from '@deepseek-ai/dsh-web';
 import { DeepSeekSearchProvider } from '@deepseek-ai/dsh-web-search-deepseek';
-import { ExaSearchProvider } from '@deepseek-ai/dsh-web-search-exa';
+import { ExaSearchProvider } from './exa-api.js';
 import { searchViaMcp } from './exa-mcp.js';
 
 // One search provider whose engine the user picks, and which works before they

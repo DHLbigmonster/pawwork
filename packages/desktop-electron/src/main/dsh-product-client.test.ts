@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { readFileSync, readdirSync } from "node:fs"
 import { createRequire } from "node:module"
 import { loadDshClientModule } from "./dsh-client-module.testing"
 import { resolve } from "node:path"
@@ -9,6 +9,104 @@ const repositoryRoot = resolve(import.meta.dirname, "../../../..")
 const productRoot = resolve(repositoryRoot, "packages/desktop-electron/resources/dsh/product")
 
 type Element = { type: unknown; props: Record<string, unknown> }
+
+function publishedRoot(name: string) {
+  const requireFromDsh = createRequire(createRequire(import.meta.url).resolve("@deepseek-ai/dsh/package.json"))
+  return resolve(requireFromDsh.resolve(`@deepseek-ai/${name}/package.json`), "..")
+}
+
+// Run the *published browser artifact*, not a reconstructed layout or a spelling
+// of its minified JS. Hooks are inert here; the real frame solve, public slots,
+// LayoutController and ThemePresenter still execute against an isolated DOM.
+function publishedLayout() {
+  const attributes = new Map<string, string>()
+  const bodyAttributes = new Map<string, string>()
+  const style = () => ({ colorScheme: "", setProperty: vi.fn(), removeProperty: vi.fn() })
+  const rootStyle = style()
+  const styles: string[] = []
+  const document = {
+    documentElement: {
+      dataset: { platform: "" }, style: rootStyle,
+      hasAttribute: (name: string) => attributes.has(name),
+      setAttribute: (name: string, value: string) => attributes.set(name, value),
+      removeAttribute: (name: string) => attributes.delete(name),
+    },
+    body: {
+      style: style(),
+      setAttribute: (name: string, value: string) => bodyAttributes.set(name, value),
+      removeAttribute: (name: string) => bodyAttributes.delete(name),
+    },
+    querySelector: () => null,
+    createElement: () => ({ dataset: {}, textContent: "", remove: vi.fn() }),
+    head: {
+      appendChild: (tag: { textContent: string }) => { styles.push(tag.textContent) },
+      append: vi.fn(),
+    },
+  }
+  const definition = loadDshClientModule(resolve(publishedRoot("dsh-client-ui-layout"), "lib/client.js"), {
+    document, window: { innerWidth: 1200 }, AbortController,
+    getComputedStyle: () => ({ backgroundColor: bodyAttributes.has("data-ds-dark-theme") ? SURFACE_COLOR.dark : SURFACE_COLOR.light }),
+  })
+  const jsx = (type: unknown, props: Record<string, unknown>) => ({ type, props })
+  const toggleSidebar = vi.fn()
+  const instance = {
+    actions: { toggleSidebar, retainMainPanels: vi.fn() },
+    getSnapshot: () => ({ panelInfo: { activePanelId: null } }),
+    subscribe: () => () => {},
+  }
+  const plugin = definition.factory((name) => {
+    if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" }
+    if (name === "react") return {
+      useMemo: (fn: () => unknown) => fn(),
+      useCallback: (fn: unknown) => fn,
+      useRef: (value: unknown) => ({ current: value }),
+      useState: (value: unknown) => [value, vi.fn()],
+      useEffect: () => {}, useLayoutEffect: () => {},
+    }
+    if (name === "@deepseek-ai/dsh-client-store") return { defineStore: () => ({ create: () => instance }) }
+    throw new Error(`unexpected published layout dependency: ${name}`)
+  })
+  const snapshot = (colorScheme: "light" | "dark") => ({
+    preference: colorScheme, active: { colorScheme, tokens: {} },
+    fontSizes: { text: 14, code: 11, terminal: 13 },
+    fontFamilies: { text: "", code: "", terminal: "" },
+  })
+  const events = new Map<string, (value: ReturnType<typeof snapshot>) => void>()
+  let frame: ((props: Record<string, unknown>) => Element) | undefined
+  let layout: { toggleSidebar(): void } | undefined
+  plugin.apply({
+    effect: (setup: () => unknown) => setup(),
+    locale: { register: () => () => {}, bind: () => (key: string) => key },
+    shortcuts: { register: () => () => {} },
+    reflect: { provide: (_name: string, value: typeof layout) => { layout = value; return () => {} } },
+    slots: {
+      entries: () => [], provideRoot: () => () => {}, subscribe: () => () => {},
+      register: (_options: unknown, component: typeof frame) => { frame = component; return () => {} },
+    },
+    theme: { getTheme: () => snapshot("light") },
+    on: (name: string, listener: (value: ReturnType<typeof snapshot>) => void) => { events.set(name, listener); return () => {} },
+  })
+  return {
+    styles, attributes, bodyAttributes, rootStyle,
+    toggle: () => { layout!.toggleSidebar(); expect(toggleSidebar).toHaveBeenCalledTimes(1) },
+    theme: (scheme: "light" | "dark") => events.get("theme/change")!(snapshot(scheme)),
+    render({ platform = "", windows = false, width = 1200, collapsed = true } = {}) {
+      document.documentElement.dataset.platform = platform
+      if (windows) attributes.set("data-windows-titlebar", "")
+      else attributes.delete("data-windows-titlebar")
+      const renderSlot = vi.fn((name: string) => ({ type: "div", props: { "data-slot": name } }))
+      const tree = frame!({
+        useStore: (selector: (value: unknown) => unknown) => selector({ layoutInfo: {
+          viewportWidth: width, sidebar: collapsed ? 0 : 280, narrowExpanded: !collapsed,
+          rightbar: null, rightbarShown: false, rightbarTrack: false,
+        } }),
+        useFoldedLandscape: (selector: (value: boolean) => unknown) => selector(false),
+        actions: instance.actions, renderSlot,
+      })
+      return { tree, renderSlot }
+    },
+  }
+}
 
 function visit(node: unknown): Element[] {
   if (Array.isArray(node)) return node.flatMap(visit)
@@ -115,26 +213,33 @@ describe("PawWork DSH client product layer", () => {
   })
 
   test("pins the public DSH layout contracts consumed by the window chrome", () => {
-    const requireFromTest = createRequire(import.meta.url)
-    const dshPackage = requireFromTest.resolve("@deepseek-ai/dsh/package.json")
-    const requireFromDsh = createRequire(dshPackage)
-    const webAppPackage = requireFromDsh.resolve("@deepseek-ai/dsh-web-app/package.json")
-    const requireFromWebApp = createRequire(webAppPackage)
-    const layoutPackage = requireFromWebApp.resolve("@deepseek-ai/dsh-client-ui-layout/package.json")
-    const layoutRoot = resolve(layoutPackage, "..")
-    const client = readFileSync(resolve(layoutRoot, "lib/client.js"), "utf8")
+    const layoutRoot = publishedRoot("dsh-client-ui-layout")
     const columnTypes = readFileSync(resolve(layoutRoot, "lib/types/client/columns.d.ts"), "utf8")
     const serviceTypes = readFileSync(resolve(layoutRoot, "lib/types/client/service.d.ts"), "utf8")
     const { css } = loadProductCss()
     const collapsedWidth = columnTypes.match(/SIDEBAR_COLLAPSED = (\d+)/)?.[1]
+    const published = publishedLayout()
+    const { tree, renderSlot } = published.render()
 
-    expect(client).toContain('renderSlot("shell.overlay", {})')
-    expect(client).toContain('ctx.reflect.provide("layout", layout)')
-    expect(client).toContain("border-right:.5px solid var(--dsw-alias-border-l3)")
+    expect(renderSlot).toHaveBeenCalledWith("shell.overlay", {})
+    expect(tree.props["data-sidebar-collapsed"]).toBe(true)
+    expect(tree.props.style).toMatchObject({ gridTemplateColumns: expect.stringMatching(/^56px /) })
+    published.toggle()
+    expect(published.styles.join("\n")).toContain("border-right:.5px solid var(--dsw-alias-border-l3)")
     expect(serviceTypes).toMatch(/interface ILayout[\s\S]*toggleSidebar\(\): void;/)
     expect(collapsedWidth).toBeDefined()
     expect(css).toContain(`--pawwork-dsh-collapsed-sidebar-width: ${collapsedWidth}px;`)
     expect(css).toMatch(/calc\(var\(--pawwork-titlebar-inset-left\) \+ 44px - var\(--pawwork-dsh-collapsed-sidebar-width\)\)/)
+    expect(css).toContain("var(--dsh-frame-leading-clearance, 0px)")
+  })
+
+  test.each([
+    { platform: "darwin" }, { windows: true }, { width: 600 },
+  ])("mirrors the published zero-width native/drawer sidebar solve: %j", (mode) => {
+    const { tree } = publishedLayout().render(mode)
+    expect(tree.props.style).toMatchObject({ gridTemplateColumns: expect.stringMatching(/^0px /) })
+    const { css } = loadProductCss()
+    expect(css).toMatch(/html\[data-platform="darwin"\], html\[data-windows-titlebar\], \[data-sidebar-drawer\]\s*{\s*--pawwork-dsh-collapsed-sidebar-width: 0px;/)
   })
 
   // The main process paints the native window surfaces from its own copy of
@@ -148,10 +253,8 @@ describe("PawWork DSH client product layer", () => {
     const requireFromTest = createRequire(import.meta.url)
     const requireFromDsh = createRequire(requireFromTest.resolve("@deepseek-ai/dsh/package.json"))
     const themeRoot = resolve(requireFromDsh.resolve("@deepseek-ai/dsh-client-ui-theme/package.json"), "..")
-    const layoutRoot = resolve(requireFromDsh.resolve("@deepseek-ai/dsh-client-ui-layout/package.json"), "..")
     const client = readFileSync(resolve(themeRoot, "lib/client.js"), "utf8")
     const boot = readFileSync(resolve(themeRoot, "lib/index.js"), "utf8")
-    const layout = readFileSync(resolve(layoutRoot, "lib/client.js"), "utf8")
 
     expect(client).toContain("body{--dsw-alias-bg-base:var(--dsw-static-neutral-bluish-00)")
     expect(client).toContain(`--dsw-static-neutral-bluish-00:${SURFACE_COLOR.light};`)
@@ -165,7 +268,16 @@ describe("PawWork DSH client product layer", () => {
     expect(boot).toContain(`const DARK_BACKGROUND = "${SURFACE_COLOR.dark}";`)
     expect(boot).toContain(":root{color-scheme:light}body{background-color:${LIGHT_BACKGROUND};")
     expect(boot).toContain(":root{color-scheme:dark}body{background-color:${DARK_BACKGROUND};")
-    expect(layout).toContain("document.documentElement.style.colorScheme = scheme")
+    const published = publishedLayout()
+    expect(published.rootStyle.colorScheme).toBe("light")
+    expect(published.bodyAttributes.has("data-ds-dark-theme")).toBe(false)
+    published.theme("dark")
+    expect(published.rootStyle.colorScheme).toBe("dark")
+    expect(published.bodyAttributes.has("data-ds-dark-theme")).toBe(true)
+    expect(published.attributes.get("data-ds-theme-source")).toBe("dark")
+    published.theme("light")
+    expect(published.rootStyle.colorScheme).toBe("light")
+    expect(published.bodyAttributes.has("data-ds-dark-theme")).toBe(false)
   })
 
   test("owns the public brand slots and replaces the DSH welcome notice", () => {
@@ -333,6 +445,18 @@ describe("PawWork DSH client product layer", () => {
     expect(css).not.toMatch(/:where\([^)]*button[^)]*\)[^{]*:hover\s*{[^}]*background(?:-color)?\s*:/s)
   })
 
+  test("restores the expanded New Session center after rc.3 removed its preceding gap", () => {
+    const { css } = loadProductCss()
+    expect(css).toMatch(/div\[data-window-drag\]:has\(> :is\(button, span\) \[data-slot="sidebar\.brand\.name"\]\) \+ div:has\(> \[data-slot="sidebar\.session\.action"\]\)\s*{\s*margin-top: 3px;/)
+    // The published sidebar sizes are the inputs to that correction, not a
+    // screenshot tolerance to loosen when upstream changes them again.
+    const sidebar = readFileSync(resolve(publishedRoot("dsh-client-ui-sidebar"), "src/client/SidebarRoot.module.css"), "utf8")
+    expect(sidebar).toMatch(/\.newSession\s*{[^}]*height:\s*38px;/s)
+    expect(sidebar).toMatch(/\.collapsed \.newSession\s*{[^}]*height:\s*36px;/s)
+    expect(sidebar).toMatch(/\.collapsed \.newSessionRow\s*{[^}]*margin:\s*0 0 12px;/s)
+    expect(6 + 32 + 3 + 38 / 2).toBe(18 + 12 + 12 + 36 / 2)
+  })
+
   test("gives inactive conversation tabs a local underline hover cue", () => {
     const { css } = loadProductCss()
 
@@ -364,9 +488,16 @@ describe("PawWork DSH client product layer", () => {
   test("hides both DSH sidebar controls while preserving their layout seat and ready mark", () => {
     const { css } = loadProductCss()
 
-    expect(css).toMatch(/div:has\(> button \[data-slot="sidebar\.brand\.name"\]\) > button[^{]*{[^}]*visibility:\s*hidden/s)
-    expect(css).toMatch(/div:has\(> button \[data-slot="sidebar\.brand\.mark"\]\):not\(:has\(\[data-slot="sidebar\.brand\.name"\]\)\) > button[^{]*{[^}]*visibility:\s*hidden/s)
+    expect(css).toContain('div:has(> :is(button, span) [data-slot="sidebar.brand.name"]) > :is(button, span)')
+    expect(css).toMatch(/\[data-slot="sidebar"\] \[data-sidebar-toggle\],[^{]*\[data-shell-leading\] \[data-sidebar-opener\]\s*{[^}]*visibility:\s*hidden/s)
     expect(css).not.toContain('[data-slot="sidebar.brand.mark"] { display: none; }')
+    // Pin the actual published sidebar structure too: not just a product CSS
+    // string that would pass while its targets had disappeared in the upgrade.
+    const sidebar = readFileSync(resolve(publishedRoot("dsh-client-ui-sidebar"), "src/client/SidebarRoot.tsx"), "utf8")
+    const leading = readFileSync(resolve(publishedRoot("dsh-client-ui-sidebar"), "src/client/HeaderLeadingControls.tsx"), "utf8")
+    expect(sidebar).toContain("data-sidebar-toggle")
+    expect(sidebar).toMatch(/darwinDesktop \|\| !canStartSession\s*\? <span/)
+    expect(leading).toContain("data-sidebar-opener")
   })
 
   test("fades DSH's sidebar border instead of drawing a second divider", () => {
@@ -374,6 +505,16 @@ describe("PawWork DSH client product layer", () => {
 
     expect(css).toMatch(/\[data-sidebar-collapsed\][^{]*div:has\(> \[data-slot="sidebar"\]\)[^{]*{[^}]*border-right-color:\s*transparent/s)
     expect(css).not.toContain('div:has(> [data-slot="sidebar"])::after')
+  })
+
+  test("checks the one remaining CSS-module selector against the published frontend", () => {
+    // Plugin CSS now uses <hash>_<local>, but the Vite-built frontend still
+    // uses _<local>_<hash>. Never infer the banner's class from another bundle.
+    const assets = resolve(publishedRoot("dsh-web-frontend"), "dist/assets")
+    const frontendCss = readdirSync(assets).filter((file) => /^index-.*\.css$/.test(file))
+      .map((file) => readFileSync(resolve(assets, file), "utf8")).join("\n")
+    expect(frontendCss).toMatch(/\._banner_[\w-]+\s*\{/)
+    expect(loadProductCss().css).toContain('body > [class*="_banner_"]')
   })
 
   test("keeps app header controls to the left of the Windows caption buttons", () => {

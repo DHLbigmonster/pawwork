@@ -71,5 +71,7 @@ describe("packaged DSH dependency closure", () => {
     }
 
     expect([...reachableButPruned].sort()).toEqual([])
-  })
+  // Newer Harness releases include LibreOffice's optional WASM/browser payload;
+  // scan that shipped closure as well, rather than excluding it to meet 5s.
+  }, 30_000)
 })

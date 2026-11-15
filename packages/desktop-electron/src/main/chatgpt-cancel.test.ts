@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, test, vi } from "vitest"
 import { LocalCredentialProvider } from "@deepseek-ai/dsh-credentials-local"
+import { credentialKey } from "@deepseek-ai/dsh-credentials"
 import { createChatGptEngine } from "../../resources/dsh/chatgpt/lib/engine.js"
 
 const fromDesktop = createRequire(import.meta.url)
@@ -53,7 +54,7 @@ test.each(["cancel", "signOut"] as const)("%s prevents a queued login from resto
       try { return await originalModify(...args) }
       finally { settleWrite() }
     }
-    const key = adapter.recordKeyFor("openai-codex")
+    const key = credentialKey("llm-pi-ai", "openai-codex")
     const engine = createChatGptEngine({ authorization: ctx.authorization, credentials, key })
     await engine.start("device_code")
     await writeEntered

@@ -1,10 +1,10 @@
 import {
   PROFILES_DIR,
-  PROFILE_TEMPLATES,
   initProfile,
   readProfileManifest,
   writeProfileBundles,
 } from "@deepseek-ai/dsh-app-boot"
+import { PROFILE_TEMPLATES } from "@deepseek-ai/dsh-official-bundles"
 import yaml from "js-yaml"
 import {
   cpSync,

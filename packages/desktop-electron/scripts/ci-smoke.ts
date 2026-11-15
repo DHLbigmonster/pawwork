@@ -266,6 +266,9 @@ export function buildSmokeEnv(
     ...(options.v1Database !== undefined ? { PAWWORK_V1_DATABASE: options.v1Database } : {}),
   }
   for (const ref of SMOKE_CREDENTIAL_REFS) delete smokeEnv[ref]
+  // Agent shells use Electron as Node; the child here is the actual desktop
+  // app, so inheriting this flag would make it exit successfully without a UI.
+  delete smokeEnv.ELECTRON_RUN_AS_NODE
   return smokeEnv
 }
 
@@ -350,6 +353,24 @@ export async function probeCiSmokeCdpTarget(port: number, options: ProbeOptions 
     throw new Error(`CDP endpoint never came up on port ${port}: ${lastConnectionError}`)
   }
   throw new Error(`CDP endpoint on port ${port} did not expose a DSH page target`)
+}
+
+type SmokeTreeRow = {
+  getAttribute(name: string): string | null
+  click(): void
+}
+
+// rc.3 starts non-selected Workspace groups (including Ungrouped) folded.
+// Expand through the real UI rather than treating a folded group as a stale
+// Session list. Identity comes from the public row key, never duplicate titles.
+export function findCiSmokeSessionRow<T extends SmokeTreeRow>(rows: readonly T[], sessionId: string): T | undefined {
+  const session = rows.find((row) => row.getAttribute("data-row-key") === `session:${sessionId}`)
+  if (session) return session
+  for (const row of rows) {
+    if (row.getAttribute("data-row-key")?.startsWith("workspace:")
+      && row.getAttribute("aria-expanded") === "false") row.click()
+  }
+  return undefined
 }
 
 export async function inspectCiSmokeProduct(target: CdpTarget, workspacePath: string, expectedV1SessionId = CI_SMOKE_IMPORTED_SESSION_ID) {
@@ -801,14 +822,20 @@ export async function inspectCiSmokeProduct(target: CdpTarget, workspacePath: st
       await new Promise((resolve) => setTimeout(resolve, 50))
       automationSaveWorks = document.querySelector('.pawwork-automation-panel-head h2')?.textContent === 'Smoke automation updated'
     }
-    visibleButton(/^(删除|Delete)$/i)?.click()
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    const deleteDialog = document.querySelector('[role="dialog"][aria-label="删除自动化？"], [role="dialog"][aria-label="Delete automation?"]')
+    const deleteAction = await waitFor(() => {
+      const button = visibleButton(/^(删除|Delete)$/i)
+      return button && !button.disabled ? button : null
+    })
+    deleteAction?.click()
+    const deleteDialog = await waitFor(() => {
+      const dialog = document.querySelector('[role="dialog"][aria-label="删除自动化？"], [role="dialog"][aria-label="Delete automation?"]')
+      return visible(dialog) ? dialog : null
+    })
     const deleteDialogVisible = visible(deleteDialog)
     const cancelDelete = Array.from(deleteDialog?.querySelectorAll('button') || []).find((button) => /^(取消|Cancel)$/i.test((button.textContent || '').trim()))
     cancelDelete?.click()
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    const automationDeleteDialogWorks = deleteDialogVisible && !visible(deleteDialog)
+    const deleteDialogClosed = await waitFor(() => !visible(deleteDialog))
+    const automationDeleteDialogWorks = deleteDialogVisible && Boolean(deleteDialogClosed)
     visibleButton(/^(返回自动化|Back to Automations)$/i)?.click()
     await new Promise((resolve) => setTimeout(resolve, 50))
     const automationBackNavigationWorks = !visible(document.querySelector(".pawwork-automation-panel"))
@@ -848,24 +875,30 @@ export async function inspectCiSmokeProduct(target: CdpTarget, workspacePath: st
     // The title and view tabs do not exist on the blank hero. Open the imported
     // non-empty session before collapsing so this probe exercises the same
     // session chrome a user sees while an agent is running.
-    const sidebarSessionLeaf = () => Array.from(document.querySelectorAll("*"))
-      .find((element) => element.childElementCount === 0
-        && visible(element)
-        && (element.textContent || "").trim() === "Imported V1 session")
+    const findSessionRow = ${findCiSmokeSessionRow.toString()}
+    const sidebarSessionRow = () => findSessionRow(
+      Array.from(document.querySelectorAll('[data-slot="sidebar.workspaces"] [data-row-key]')),
+      ${expectedSession},
+    )
+    const importedRowVisible = () => {
+      const row = sidebarSessionRow()
+      // Check both identity and the migrated title: a nameless fallback row is
+      // not a successful v1 import, even though the session exists on the Host.
+      return visible(row) && (row.textContent || "").includes("Imported V1 session")
+    }
     let v1SessionImported = false
     let v1SessionVisibleInSidebar = false
     const importDeadline = Date.now() + 120_000
     while (!v1SessionVisibleInSidebar && Date.now() < importDeadline) {
-      const sessionLeaf = sidebarSessionLeaf()
       const sessions = (await call("session/list", { _request: {} })).items
       v1SessionImported = sessions.some((item) => item.sessionId === ${expectedSession})
-      if (sessionLeaf) {
+      if (importedRowVisible()) {
         await new Promise((resolve) => setTimeout(resolve, 500))
-        v1SessionVisibleInSidebar = Boolean(sidebarSessionLeaf())
+        v1SessionVisibleInSidebar = importedRowVisible()
       }
       if (!v1SessionVisibleInSidebar) await new Promise((resolve) => setTimeout(resolve, 250))
     }
-    sidebarSessionLeaf()?.closest('[role="treeitem"]')?.click()
+    sidebarSessionRow()?.click()
     const currentSessionHeader = () => document.querySelector('header:has(> [data-slot="conversation.session.header"])')
     const currentSessionTitleRow = () => document.querySelector('[data-slot="conversation.session.header"]')?.firstElementChild
     const currentSessionTabs = () => currentSessionHeader()?.querySelector('[role="tablist"]')
@@ -1279,7 +1312,7 @@ export function assertCiSmokeProduct(snapshot: CiSmokeProductSnapshot, platform:
       : "Windows did not create the smoke workspace through the in-app browse directory picker",
     snapshot.expandedNewSessionFollowsTitlebar
       ? null
-      : "expanded New session action leaves an empty brand-row gap below the titlebar",
+      : "expanded New session action does not keep 8–16px clearance below the titlebar",
     Object.values(snapshot.sidebarPrimaryActionCenterOffsets).every((offset) => offset !== null && Math.abs(offset) <= 1)
       ? null
       : `expanded and collapsed sidebar primary-action center offsets are ${JSON.stringify(snapshot.sidebarPrimaryActionCenterOffsets)}`,
@@ -1426,7 +1459,7 @@ async function waitForCiSmokeReady(
 
     if (child.exitCode !== null || child.signalCode !== null) {
       const tail = recent.length ? `\nRecent app output:\n${recent.join("\n")}` : ""
-      throw new Error(`Electron exited before reporting CI smoke readiness${tail}`)
+      throw new Error(`Electron exited before reporting CI smoke readiness (code=${child.exitCode}, signal=${child.signalCode})${tail}`)
     }
 
     await delay(250)

@@ -297,7 +297,10 @@ export function apply(ctx) {
   ctx.provide('pawworkAutomations', new AutomationService({ store, scheduler }));
   ctx.effect(() => {
     const stopCreated = ctx.on('agent/created', ({ agent }) => {
-      if (!ctx.agents.roots().includes(agent)) return;
+      // agent/created runs after registry publication. The current Agents API
+      // exposes exact live lookup, not roots(); durable origin distinguishes
+      // subagents from ordinary forks (which may also retain parentSession).
+      if (ctx.agents.get(agent.id) !== agent || agent.session.header.origin === 'subagent') return;
       registerAgentTools(ctx, agent, store, scheduler, checkModel);
     });
     void scheduler.start().catch((error) => {

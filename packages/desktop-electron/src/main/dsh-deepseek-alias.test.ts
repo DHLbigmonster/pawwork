@@ -16,6 +16,7 @@ async function configuredAdapter(providers: Record<string, unknown>) {
   const noop = () => {}
   apply({
     fiber: {}, inject: noop, on: noop,
+    waterfall: (_event: string, _request: unknown, headers: Headers) => headers,
     get: (name: string) => name === "credentials" ? { resolve: async () => ({ value: "test-key" }) } : undefined,
     logger: { warn: noop, error: noop },
     llm: {

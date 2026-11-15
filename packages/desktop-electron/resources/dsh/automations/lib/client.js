@@ -1,14 +1,13 @@
 window.__ModuleLoader__.load({
   id: "@pawwork/dsh-automations",
   factory: (require) => {
-    const { createElement, useEffect, useRef, useState } = require("react")
+    const { createElement, useEffect, useLayoutEffect, useRef, useState } = require("react")
     const {
       Button,
       Input,
       Modal,
       Pill,
       StateDot,
-      useAnchoredPosition,
       useDismissOnOutsidePointer,
       IconChevronLeftOutlineRegular,
       IconChevronRightOutlineRegular,
@@ -407,10 +406,45 @@ window.__ModuleLoader__.load({
       if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return value
       return new Intl.DateTimeFormat(isChinese() ? "zh-CN" : "en", { dateStyle: "medium" }).format(new Date(year, month - 1, day))
     }
-    // The browser's own date picker is an OS panel the app can neither theme nor place, and DSH
-    // exports no date control, so the calendar itself is the editor's one original. Where it opens
-    // is not: DSH already anchors its own popovers, and this uses that rather than a second copy of
-    // the same measuring, clamping and scroll tracking.
+    // DSH 0.2.2 removed useAnchoredPosition without exporting a date picker or
+    // replacement positioning hook. Keep this calendar's small positioning owner
+    // local; only the still-public outside-pointer hook comes from primitives.
+    function useCalendarPosition(anchor, panel, open) {
+      const [placement, setPlacement] = useState(null)
+      useLayoutEffect(() => {
+        if (!open) { setPlacement(null); return undefined }
+        const place = () => {
+          if (!anchor.current || !panel.current) return
+          const margin = 12
+          const gap = 4
+          const rect = anchor.current.getBoundingClientRect()
+          const maxWidth = Math.max(0, window.innerWidth - margin * 2)
+          const maxHeight = Math.max(0, window.innerHeight - margin * 2)
+          const width = Math.min(panel.current.offsetWidth, maxWidth)
+          const height = Math.min(panel.current.offsetHeight, maxHeight)
+          const below = window.innerHeight - rect.bottom - gap - margin
+          const above = rect.top - gap - margin
+          const preferredTop = below < height && above > below ? rect.top - gap - height : rect.bottom + gap
+          setPlacement({
+            left: Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin)),
+            top: Math.max(margin, Math.min(preferredTop, window.innerHeight - height - margin)),
+            maxWidth, maxHeight, overflowY: "auto",
+          })
+        }
+        place()
+        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place)
+        observer?.observe(anchor.current)
+        observer?.observe(panel.current)
+        window.addEventListener("scroll", place, true)
+        window.addEventListener("resize", place)
+        return () => {
+          observer?.disconnect()
+          window.removeEventListener("scroll", place, true)
+          window.removeEventListener("resize", place)
+        }
+      }, [anchor, panel, open])
+      return placement
+    }
     function DateField({ label, onChange, value }) {
       const anchor = useRef(null)
       const panel = useRef(null)
@@ -420,13 +454,19 @@ window.__ModuleLoader__.load({
       const today = isoDate(new Date().getFullYear(), new Date().getMonth() + 1, new Date().getDate())
       const dayCount = new Date(Date.UTC(year, month, 0)).getUTCDate()
       const lead = new Date(Date.UTC(year, month - 1, 1)).getUTCDay()
-      const placement = useAnchoredPosition({ anchorRef: anchor, gap: 4, margin: 12, open, panelRef: panel })
+      const placement = useCalendarPosition(anchor, panel, open)
       useDismissOnOutsidePointer(anchor, open, setOpen)
       useEffect(() => {
         if (!open) return undefined
         // Escape closes the calendar, not the Settings panel behind it. Tabbing out closes it too, so
         // the capture-phase handler is only installed while the focus is actually inside the calendar.
-        const cancel = (event) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false) } }
+        const cancel = (event) => {
+          if (event.key !== "Escape") return
+          event.preventDefault()
+          event.stopPropagation()
+          setOpen(false)
+          anchor.current?.querySelector("button")?.focus()
+        }
         const leave = (event) => { if (!anchor.current?.contains(event.relatedTarget)) setOpen(false) }
         document.addEventListener("keydown", cancel, true)
         anchor.current?.addEventListener("focusout", leave)

@@ -14,9 +14,12 @@ window.__ModuleLoader__.load({
   --pawwork-titlebar-inset-left: var(--pawwork-titlebar-host-inset-left, env(titlebar-area-x, 0px));
   --pawwork-titlebar-inset-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
   --pawwork-titlebar-control-center-y: var(--pawwork-titlebar-host-control-center-y, calc(max(var(--pawwork-titlebar-height), 32px) / 2));
-  /* DSH exposes this as SIDEBAR_COLLAPSED in its typed layout contract, but not as a CSS token.
-     Mirror it only to translate the window-global native inset into the center column's coordinates. */
+  /* DSH's browser rail is 56px; native captions and narrow drawers hide the column entirely.
+     Mirror that solve, not just SIDEBAR_COLLAPSED, when translating the window inset. */
   --pawwork-dsh-collapsed-sidebar-width: 56px;
+}
+html[data-platform="darwin"], html[data-windows-titlebar], [data-sidebar-drawer] {
+  --pawwork-dsh-collapsed-sidebar-width: 0px;
 }
 .pawwork-window-chrome {
   height: max(var(--pawwork-titlebar-height), 32px);
@@ -40,21 +43,29 @@ window.__ModuleLoader__.load({
 .pawwork-sidebar-toggle:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .pawwork-sidebar-toggle:focus-visible { outline: 2px solid #fc5c14; outline-offset: 1px; }
 html body :is(button, a, input, textarea, select, [role="button"], [role="tab"], [contenteditable="true"]) { -webkit-app-region: no-drag; }
-/* DSH owns the sidebar layout seat and PawReadyMark remains mounted as the ready signal, but its
-   expanded brand action and collapsed toggle are hidden. PawWork exposes one stable window-chrome
-   toggle through shell.overlay instead of styling either stateful DSH control. */
-div:has(> button [data-slot="sidebar.brand.name"]) > button,
-div:has(> button [data-slot="sidebar.brand.mark"]):not(:has([data-slot="sidebar.brand.name"])) > button {
+/* DSH keeps the brand mounted as the ready signal, but its expanded identity may be a button
+   or a span (macOS/read-only peers). The toggle is now independent of the brand: hide its public
+   sidebar/opener seats as well, leaving PawWork's one shell.overlay toggle authoritative. */
+div:has(> :is(button, span) [data-slot="sidebar.brand.name"]) > :is(button, span),
+[data-slot="sidebar"] [data-sidebar-toggle],
+[data-shell-leading] [data-sidebar-opener] {
   pointer-events: none;
   visibility: hidden;
 }
 /* The expanded DSH logo row normally owns a 60px brand header. PawWork keeps its ready mark mounted
    but presents the native controls and one overlay toggle instead, so the empty row owns only the
-   cross-platform titlebar safe band. DSH's following 8px component spacing remains authoritative. */
-div:has(> button [data-slot="sidebar.brand.name"]) {
+   cross-platform titlebar safe band; the following action's rc.3 spacing is reconciled below. */
+div:has(> :is(button, span) [data-slot="sidebar.brand.name"]) {
   height: max(var(--pawwork-titlebar-height), 32px);
   padding-bottom: 0;
   padding-top: 0;
+}
+/* rc.3 removed the gap before the expanded 38px New Session bar. The rail starts at 18px,
+   keeps a 12px hidden logo and 12px following margin, then a 36px action: its center is 60px.
+   Expanded starts at 6px + our 32px safe band, so 3px + half of 38px restores that same center
+   and leaves 9px below the 32px titlebar. Scope to the wide brand row, not to native captions. */
+div[data-window-drag]:has(> :is(button, span) [data-slot="sidebar.brand.name"]) + div:has(> [data-slot="sidebar.session.action"]) {
+  margin-top: 3px;
 }
 /* This height puts New session on the same center as its expanded control; the smoke measures
    both states. */
@@ -109,6 +120,7 @@ header:has(> [data-slot="conversation.session.header"]) {
 [data-sidebar-collapsed] header:has(> [data-slot="conversation.session.header"]) {
   --pawwork-session-column-safe-left: max(
     var(--pawwork-session-column-gutter),
+    var(--dsh-frame-leading-clearance, 0px),
     calc(var(--pawwork-titlebar-inset-left) + 44px - var(--pawwork-dsh-collapsed-sidebar-width))
   );
 }
@@ -368,7 +380,7 @@ span:has(> [data-slot="conversation.hero.brand.mark"]) + span > span + span { di
     function WindowChrome({ toggleSidebar }) {
       const label = text("切换侧边栏", "Toggle sidebar")
       return h("div", { className: "pawwork-window-chrome" },
-        h("button", { "aria-label": label, className: "pawwork-sidebar-toggle", onClick: toggleSidebar, title: label, type: "button" },
+        h("button", { "aria-label": label, "data-sidebar-opener": true, className: "pawwork-sidebar-toggle", onClick: toggleSidebar, title: label, type: "button" },
           h(IconPanelLeftOutlineRegular, { size: 16 })))
     }
 

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest"
+import { describe, expect, test, vi } from "vitest"
 import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { load } from "js-yaml"
@@ -12,6 +12,7 @@ import {
   assertCiSmokeProduct,
   buildSmokeEnv,
   captureWindowsAppScreenshot,
+  findCiSmokeSessionRow,
   isCiSmokeDshTarget,
   parseSmokeArgs,
   parseSmokeCdpPort,
@@ -26,6 +27,33 @@ import { packagedAppEnv } from "./packaged-app-env.ts"
 import type { PawWorkChannel } from "../src/main/app-identity.ts"
 
 describe("ci smoke helpers", () => {
+  function treeRow(key: string, expanded: string | null = null) {
+    return {
+      getAttribute: (name: string) => name === "data-row-key" ? key : name === "aria-expanded" ? expanded : null,
+      click: vi.fn(),
+    }
+  }
+
+  test("reveals imported sessions through folded workspace groups before checking their rows", () => {
+    const open = treeRow("workspace:current", "true")
+    const ungrouped = treeRow("workspace:", "false")
+    const session = treeRow("session:unrelated", "false")
+    expect(findCiSmokeSessionRow([open, ungrouped, session], "imported")).toBeUndefined()
+    expect(ungrouped.click).toHaveBeenCalledTimes(1)
+    expect(open.click).not.toHaveBeenCalled()
+    expect(session.click).not.toHaveBeenCalled()
+    const imported = treeRow("session:imported")
+    expect(findCiSmokeSessionRow([open, ungrouped, session, imported], "imported")).toBe(imported)
+    expect(ungrouped.click).toHaveBeenCalledTimes(1)
+  })
+
+  test("selects the imported session by exact identity rather than a prefix or duplicate title", () => {
+    const wrong = treeRow("session:imported-copy")
+    const right = treeRow("session:imported")
+    expect(findCiSmokeSessionRow([wrong, right], "imported")).toBe(right)
+    expect(right.click).not.toHaveBeenCalled()
+  })
+
   test("captures the running Windows app into the requested PNG", () => {
     const calls: Array<{ command: string; args: string[] }> = []
 
@@ -99,10 +127,12 @@ describe("ci smoke helpers", () => {
     const inherited = buildSmokeEnv("/tmp/pawwork-ci-smoke", {
       EXA_API_KEY: "inherited",
       DEEPSEEK_API_KEY: "inherited",
+      ELECTRON_RUN_AS_NODE: "1",
       PATH: "/bin",
     })
     expect(inherited).not.toHaveProperty("EXA_API_KEY")
     expect(inherited).not.toHaveProperty("DEEPSEEK_API_KEY")
+    expect(inherited).not.toHaveProperty("ELECTRON_RUN_AS_NODE")
     expect(inherited.PATH).toBe("/bin")
   })
 

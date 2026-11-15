@@ -81,7 +81,7 @@ test('provides the automation service as a Remote the API gateway can dispatch t
   process.env.DSH_HOME = home;
   try {
     apply({
-      agents: { roots: () => [] },
+      agents: { get: () => undefined },
       effect: (setup) => { dispose = setup(); },
       logger: { warn: () => {} },
       on: () => () => { listenerStopped = true; },

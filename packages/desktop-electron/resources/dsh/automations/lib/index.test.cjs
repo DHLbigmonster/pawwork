@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { createRequire } = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -21,7 +22,7 @@ async function applyPlugin(overrides = {}) {
   let service;
   const ctx = {
     agentDefaultModel: { currentSelection: () => ({ provider: 'acme', model: 'big-pickle' }) },
-    agents: { roots: () => overrides.roots ?? [], get: () => undefined, ...overrides.agents },
+    agents: { get: (id) => overrides.live?.find((agent) => agent.id === id), ...overrides.agents },
     effect: (setup) => { teardowns.push(setup()); },
     get: () => undefined,
     llm: overrides.llm,
@@ -50,12 +51,12 @@ async function applyPlugin(overrides = {}) {
   }
 }
 
-function fakeAgent(id) {
+function fakeAgent(id, meta = {}) {
   const registered = [];
   return {
     id,
     options: {},
-    session: { header: { cwd: '/workspace' } },
+    session: { header: { cwd: '/workspace', ...meta } },
     ctx: {
       effect: (setup) => { setup(); },
       tools: { register: (definition) => { registered.push(definition); return () => {}; } },
@@ -66,7 +67,7 @@ function fakeAgent(id) {
 
 test('gives a root agent the automation tools', async () => {
   const agent = fakeAgent('agent-1');
-  const { emit } = await applyPlugin({ roots: [agent] });
+  const { emit } = await applyPlugin({ live: [agent] });
 
   emit('agent/created', { agent });
 
@@ -96,20 +97,117 @@ test('withholds the automation tools from an automation run session', async () =
   }, 1_000);
   const run = store.createRunRecord(definition.id, 2_000);
   const agent = fakeAgent(automationRunSessionId(run.id));
-  const { emit } = await applyPlugin({ roots: [agent] });
+  const { emit } = await applyPlugin({ live: [agent] });
 
   emit('agent/created', { agent });
 
   assert.deepEqual(agent.registered, []);
 });
 
-test('withholds the automation tools from a non-root agent', async () => {
-  const agent = fakeAgent('subagent-1');
-  const { emit } = await applyPlugin({ roots: [] });
+test('withholds the automation tools from a live subagent', async () => {
+  const agent = fakeAgent('subagent-1', { origin: 'subagent', parentSession: 'parent-1', delegationDepth: 1 });
+  const { emit } = await applyPlugin({ live: [agent] });
 
   emit('agent/created', { agent });
 
   assert.deepEqual(agent.registered, []);
+});
+
+test('withholds tools from an unregistered or replaced agent identity', async () => {
+  const old = fakeAgent('same-id');
+  const current = fakeAgent('same-id');
+  const plugin = await applyPlugin({ live: [current] });
+  try {
+    plugin.emit('agent/created', { agent: old });
+    plugin.emit('agent/created', { agent: fakeAgent('not-live') });
+    assert.deepEqual(old.registered, []);
+  } finally {
+    await plugin.dispose();
+  }
+});
+
+// Exercise the installed factory and registry, not an invented roots() mock.
+// Both create and persisted resume publish the exact agent before agent/created;
+// plain forks are roots, while durable subagent origin survives a cold resume.
+test('real DSH create/resume publishes root tools without arming subagents or automation runs', async () => {
+  const fromDsh = createRequire(require.resolve('@deepseek-ai/dsh/package.json'));
+  const load = (name) => import(pathToFileURL(fromDsh.resolve(name)).href);
+  const { Context } = await load('@deepseek-ai/cordis');
+  const { AgentRegistry } = await load('@deepseek-ai/dsh-agent');
+  const { AgentLoop } = await load('@deepseek-ai/dsh-agent-loop');
+  const { SessionStore } = await load('@deepseek-ai/dsh-session');
+  const { SessionProjectionRegistry } = await load('@deepseek-ai/dsh-session-projection');
+  const { SystemPrompt } = await load('@deepseek-ai/dsh-system-prompt');
+  const { ToolsService } = await load('@deepseek-ai/dsh-tools');
+  const persistence = await load('@deepseek-ai/dsh-session-persistence-jsonl');
+  const plugin = await import(pathToFileURL(path.join(__dirname, 'index.js')).href);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pawwork-real-automations-'));
+  const previousHome = process.env.DSH_HOME;
+  const ctx = new Context();
+  const fibers = [];
+  const handles = new Set();
+  const setup = async (entry, config) => { const fiber = ctx.plugin(entry, config); fibers.push(fiber); await fiber; };
+  try {
+    await setup(SessionStore);
+    await setup(SessionProjectionRegistry);
+    await setup(AgentRegistry);
+    await setup(SystemPrompt);
+    await setup(ToolsService);
+    await setup(persistence, { root: path.join(home, 'sessions') });
+    ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'test', model: 'idle' }) });
+    // No prompts are sent: any accidental model request is a test failure.
+    ctx.provide('llm', { resolveModelInfo: async () => { throw new Error('unexpected model request'); } });
+    ctx.provide('sessionTitle', { rename() {} });
+    await setup(AgentLoop, {});
+    process.env.DSH_HOME = home;
+    await setup(plugin);
+    if (previousHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previousHome;
+
+    assert.equal(ctx.agents.roots, undefined);
+    const events = [];
+    ctx.on('agent/created', ({ agent, source }) => {
+      assert.equal(ctx.agents.get(agent.id), agent, 'agent must be live before creation listeners run');
+      events.push({ id: agent.id, source });
+    });
+    const names = (agent) => agent.ctx.tools.definitions(agent).map((tool) => tool.name).filter((name) => name.startsWith('automation_')).sort();
+    const expected = ['automation_create', 'automation_delete', 'automation_list', 'automation_run_now', 'automation_set_paused', 'automation_update'];
+    for (const [id, meta, allowed] of [
+      ['real-root', {}, true],
+      ['ordinary-fork', { parentSession: 'real-root' }, true],
+      ['real-child', { parentSession: 'real-root', origin: 'subagent', delegationDepth: 1 }, false],
+      ['orphan-child', { origin: 'subagent', delegationDepth: 1 }, false],
+      [automationRunSessionId('automation-run-99'), {}, false],
+    ]) {
+      const created = await ctx.agents.create({
+        sessionId: id, meta: { cwd: home, ...meta },
+        setup: (_agentCtx, agent) => { assert.equal(ctx.agents.get(agent.id), undefined, 'setup must precede publication'); },
+      });
+      handles.add(created);
+      assert.deepEqual(names(created.agent), allowed ? expected : [], `fresh ${id}`);
+      await ctx.sessions.flush(created.agent.session);
+      await created.dispose();
+      handles.delete(created);
+      assert.equal(ctx.agents.get(id), undefined);
+      const resumed = await ctx.agents.resume({
+        resumeSessionId: id,
+        setup: (_agentCtx, agent) => { assert.equal(ctx.agents.get(agent.id), undefined, 'resume setup must precede publication'); },
+      });
+      handles.add(resumed);
+      assert.deepEqual(names(resumed.agent), allowed ? expected : [], `resumed ${id}`);
+      assert.equal(resumed.agent.session.header.origin, meta.origin);
+      await resumed.dispose();
+      handles.delete(resumed);
+      assert.deepEqual(events.filter((event) => event.id === id).map((event) => event.source), ['startup', 'resume']);
+    }
+    assert.deepEqual(ctx.agents.list(), []);
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previousHome;
+    for (const handle of handles) await handle.dispose();
+    for (const fiber of fibers.reverse()) await fiber.dispose();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 // The adapter is asked directly whether it can serve the pair. UNKNOWN_MODEL moves the run to
@@ -368,7 +466,7 @@ test('the plugin as wired writes the substituted model into the run record on di
 
 test('refuses a tool execution routed from another agent', async () => {
   const owner = fakeAgent('agent-owner');
-  const { emit } = await applyPlugin({ roots: [owner] });
+  const { emit } = await applyPlugin({ live: [owner] });
 
   emit('agent/created', { agent: owner });
   const list = owner.registered.find((definition) => definition.name === 'automation_list');

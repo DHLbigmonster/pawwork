@@ -4,6 +4,32 @@
 
 PawWork bundles a CPython 3.12 interpreter built by the python-build-standalone project (https://github.com/astral-sh/python-build-standalone), together with numpy, pandas, python-dateutil, six, tzdata, python-docx, python-pptx, openpyxl, et_xmlfile, Pillow, lxml, XlsxWriter and typing_extensions, for the Word, PowerPoint and Excel skills. The interpreter's license (Python Software Foundation License, with the licenses of its bundled components) ships at `runtime/primary-runtime/dependencies/python/lib/python3.12/LICENSE.txt` (`Lib/LICENSE.txt` on Windows), and each library's license ships in its `*.dist-info` directory under the interpreter's `site-packages`.
 
+## DeepSeek Harness Exa search adapter
+
+The optional keyed Exa adapter in `resources/dsh/web-search/lib/exa-api.js` is adapted from `@deepseek-ai/dsh-web-search-exa`, https://github.com/deepseek-ai/deepseek-harness (MIT).
+
+MIT License
+
+Copyright (c) 2026 DeepSeek
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## uv
 
 PawWork bundles `uv` by Astral to run Python tools on demand, such as MCP servers started with `uvx` and the PDF skill.

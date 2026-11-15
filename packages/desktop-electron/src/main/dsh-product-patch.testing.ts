@@ -73,7 +73,7 @@ export function overlaidRows() {
 }
 
 /**
- * Every package name reachable through `dependencies` from this package —
+ * Every installed package reachable through `dependencies` or `optionalDependencies` —
  * which is what electron-builder ships, and what a name mounted by the overlay
  * has to be inside. pnpm's store is a wider set: it also holds packages
  * installed only to satisfy a peer range, and dev dependencies, both of which
@@ -85,17 +85,19 @@ export function overlaidRows() {
  * direction, over-reporting a gap rather than missing one, and it is exact for
  * `@deepseek-ai` names because none of those 21 is one.
  */
-export function productionClosure() {
-  const entry = resolve(import.meta.dirname, "../../package.json")
+export function productionClosure(entry = resolve(import.meta.dirname, "../../package.json")) {
   const visited = new Set<string>()
   const names = new Set<string>()
 
   const visit = (packageJsonPath: string) => {
     const manifest = JSON.parse(readFileSync(packageJsonPath, "utf8")) as {
       dependencies?: Record<string, string>
+      optionalDependencies?: Record<string, string>
     }
     const require = createRequire(packageJsonPath)
-    for (const dependency of Object.keys(manifest.dependencies ?? {})) {
+    // electron-builder includes installed optional runtime payloads too (for
+    // example LibreOffice's platform binary and browser/WASM asset package).
+    for (const dependency of Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies })) {
       let resolved: string
       try {
         resolved = require.resolve(`${dependency}/package.json`)
