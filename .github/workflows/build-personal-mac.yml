@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - main
       - codex/chatgpt-login
 
 permissions:
@@ -15,6 +16,7 @@ concurrency:
 
 jobs:
   mac-arm64:
+    if: github.repository == 'DHLbigmonster/pawwork'
     name: Apple Silicon / personal dev build
     runs-on: macos-latest
     timeout-minutes: 45

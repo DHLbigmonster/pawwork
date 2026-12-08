@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { resolve } from "node:path"
 import { describe, expect, test, vi } from "vitest"
+import { WebRuntime } from "@deepseek-ai/dsh-web"
 import { readEntryList, readProductPatch } from "./dsh-product-patch.testing"
 import {
   Config,
@@ -121,11 +122,12 @@ describe("PawWork DSH web search plugin", () => {
       expect(readProductPatch().some((row) => row.id === id)).toBe(true)
       expect(declared).toContain(id)
     }
-    // The id is only half of it. A bump that kept the row and renamed its
-    // config key would still match, still write, and still leave the seam on
-    // its base provider — the same first-search credential error, arrived at
-    // through a patch that looks applied.
-    expect(rows.find((row) => row.id === "web")?.config).toHaveProperty("searchProvider")
+    // Since rc.5 the base omits searchProvider to select per model route.
+    // Assert against the actual schema, not the presence of an optional default:
+    // our explicit product override must still select the keyless PawWork route.
+    expect(WebRuntime.Config.dict).toHaveProperty("searchProvider")
+    const selection = WebRuntime.Config(readProductPatch().find((row) => row.id === "web")?.config)
+    expect(selection.searchProvider.get()).toBe(PAWWORK_SEARCH_PROVIDER_ID)
   })
 
   test("defaults to the Exa engine, which is the one that needs no key", () => {

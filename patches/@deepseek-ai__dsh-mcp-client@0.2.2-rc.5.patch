@@ -1,0 +1,84 @@
+diff --git a/lib/index.js b/lib/index.js
+index c66cba65..8309843a 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -1,7 +1,7 @@
+ import z from "@deepseek-ai/schemastery";
+ import { scopeOf } from "@deepseek-ai/dsh-scope";
+ import { MAX_TIMER_DELAY_MS } from "@deepseek-ai/dsh-timeout";
+-import { Client, StreamableHTTPClientTransport, specTypeSchemas } from "@modelcontextprotocol/client";
++import { Client, StreamableHTTPClientTransport, UnauthorizedError, auth, specTypeSchemas } from "@modelcontextprotocol/client";
+ import { assertNever, deepEqualJson } from "@deepseek-ai/dsh-util-values";
+ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+ import { scrubbedParentEnv } from "@deepseek-ai/dsh-subprocess";
+@@ -108,9 +108,10 @@ function buildChildEnv(extra) {
+ * Create an MCP transport from the resolved plugin config.
+ *
+ * @param config - Resolved plugin config discriminated on `transport`.
++* @param authProvider - Optional host-supplied OAuth provider for this server.
+ * @returns an unstarted MCP transport (stdio or Streamable HTTP).
+ */
+-function createTransport(config) {
++function createTransport(config, authProvider) {
+ 	switch (config.transport) {
+ 		case "stdio": return new StdioClientTransport({
+ 			command: config.command,
+@@ -118,7 +119,13 @@ function createTransport(config) {
+ 			env: buildChildEnv(config.env),
+ 			cwd: config.cwd
+ 		});
+-		case "streamable-http": return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers: config.headers } });
++		case "streamable-http": return new StreamableHTTPClientTransport(new URL(config.url), {
++			// The provider's fetch confines configured headers to the MCP origin;
++			// blanket requestInit headers would also reach authorization servers.
++			requestInit: authProvider ? void 0 : { headers: config.headers },
++			authProvider,
++			fetch: authProvider?.fetch
++		});
+ 	}
+ }
+ //#endregion
+@@ -146,11 +153,12 @@ var McpGeneration = class {
+ 	* Connect within the caller's remaining startup or probe budget.
+ 	* @param config - resolved transport configuration.
+ 	* @param timeoutMs - remaining operation budget; undefined leaves the SDK default.
++	* @param authProvider - Optional OAuth provider; probes leave this undefined.
+ 	* @returns completion of negotiation, or cancellation/deadline rejection.
+ 	*/
+-	connect(config, timeoutMs) {
++	connect(config, timeoutMs, authProvider) {
+ 		this.lifetime.signal.throwIfAborted();
+-		const transport = this.transport = createTransport(config);
++		const transport = this.transport = createTransport(config, authProvider);
+ 		const close = transport.close.bind(transport);
+ 		let closing;
+ 		transport.close = () => closing ??= close();
+@@ -1048,7 +1056,10 @@ function startConnection(ctx, config, policy, status) {
+ 			const remaining = () => config.startupTimeoutMs === void 0 ? void 0 : config.startupTimeoutMs - (Date.now() - startedAt);
+ 			const resolved = await record.wire.run((signal) => binding.resolve(signal), remaining());
+ 			bindingValue = { config: resolved };
+-			await record.wire.connect(resolved, remaining());
++			// Look up each live generation's provider after template resolution.
++			// Do not query mcpAuth from probeServer: probes must not persist grants.
++			const authProvider = ctx.get("mcpAuth")?.providerFor?.(resolved);
++			await record.wire.connect(resolved, remaining(), authProvider);
+ 			if (!isCurrent(record)) return;
+ 			const text = client.getInstructions()?.trimEnd() ?? "";
+ 			const instructions = text ? `### MCP server: ${config.serverName}\n\n${text}` : "";
+@@ -1501,4 +1512,4 @@ async function apply(ctx, config) {
+ 	if (outcome.error !== void 0 && config.failOnStartupError) throw new Error(`mcp-client(${config.serverName}): initial connection or tool synchronization failed`, { cause: outcome.error });
+ }
+ //#endregion
+-export { Config, ReconnectSchema, SERVER_NAME_PATTERN, apply, assertTemplateSyntax, connectionStatusOf, createMcpToolDefinition, inject, name, probeServer, resolveReconnectPolicy };
++export { Config, ReconnectSchema, SERVER_NAME_PATTERN, UnauthorizedError, apply, assertTemplateSyntax, auth, connectionStatusOf, createMcpToolDefinition, inject, name, probeServer, resolveReconnectPolicy };
+diff --git a/lib/types/index.d.ts b/lib/types/index.d.ts
+index a98feac4..634629fb 100644
+--- a/lib/types/index.d.ts
++++ b/lib/types/index.d.ts
+@@ -121,4 +121,5 @@ export declare const Config: z<ConfigInput, Config>;
+  * @returns startup readiness after connection and initial tool discovery settle.
+  */
+ export declare function apply(ctx: Context, config: Config): Promise<void>;
++export { UnauthorizedError, auth } from "@modelcontextprotocol/client";
+ //# sourceMappingURL=index.d.ts.map
+\ No newline at end of file
