@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest"
+import { afterEach, describe, expect, test, vi } from "vitest"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -36,6 +36,7 @@ function macAfterPackContext(
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -81,6 +82,18 @@ describe("electron builder app-update config", () => {
     expect(getPublishConfig("dev")).toBeUndefined()
     const prod = getPublishConfig("prod")
     expect(prod).toMatchObject({ provider: "github", owner: "Astro-Han", repo: "pawwork", channel: "latest-v2" })
+  })
+
+  test("personal installer and app metadata identify the build without changing app identity", () => {
+    vi.stubEnv("PAWWORK_PERSONAL_BUILD", "6.2")
+    vi.stubEnv("PAWWORK_PERSONAL_COMMIT", "0123456789abcdef".repeat(2) + "01234567")
+    const dev = createConfig("dev")
+    expect(dev.appId).toBe("ai.pawwork.desktop.dev")
+    expect(dev.artifactName).toBe("pawwork-${os}-${arch}-${version}-dev.6.2.0123456.${ext}")
+    expect(dev.extraMetadata).toMatchObject({ pawworkPersonalBuild: { number: "6.2", sha: "0123456" } })
+    expect(createConfig("prod").extraMetadata).not.toHaveProperty("pawworkPersonalBuild")
+    vi.stubEnv("PAWWORK_PERSONAL_BUILD", "invalid")
+    expect(() => createConfig("dev")).toThrow("Invalid PawWork personal build metadata")
   })
 
   test("mac packaging enables a localized display name", () => {
