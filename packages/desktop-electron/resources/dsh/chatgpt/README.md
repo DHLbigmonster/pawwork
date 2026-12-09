@@ -7,6 +7,12 @@ unset for this route. Existing DeepSeek settings and the default model are
 unchanged. The route uses the subscription's Codex allowance, subject to the
 account's entitlements and OpenAI limits; it does not create API credit.
 
+“Account authorization saved” is not a connection test. In **Settings →
+ChatGPT / Codex**, pick a registered model and click **Test ChatGPT connection**.
+The explicit check sends a fixed, short request through the same Codex adapter
+as chat. It may use account quota, does not add a chat session, and displays
+only a result category, not the response or raw provider error.
+
 Browser login uses the installed provider's PKCE flow and loopback callback on
 `localhost:1455`. If the callback is not received, paste the **full callback URL**
 into the settings page; PawWork checks its origin, path and state. Device-code

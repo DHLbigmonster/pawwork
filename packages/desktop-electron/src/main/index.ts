@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { homedir } from "node:os"
@@ -264,6 +264,17 @@ function setupApp() {
     .whenReady()
     .then(async () => {
       menuLocale = detectSystemMenuLocale(app.getSystemLocale())
+      if (process.platform === "darwin" && CHANNEL === "dev" && app.isPackaged) {
+        try {
+          const { pawworkPersonalBuild: build } = JSON.parse(readFileSync(join(app.getAppPath(), "package.json"), "utf8"))
+          if (build && typeof build.number === "string" && typeof build.sha === "string" &&
+              /^[1-9]\d*\.[1-9]\d*$/.test(build.number) && /^[a-f0-9]{7}$/.test(build.sha)) {
+            app.setAboutPanelOptions({ applicationVersion: app.getVersion(), version: `${build.number} · ${build.sha}` })
+          }
+        } catch {
+          // Missing optional build metadata must not stop older builds.
+        }
+      }
 
       // The lock is claimed after ready and before anything with an effect: a
       // process that requests it before ready and loses never becomes ready, so

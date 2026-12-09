@@ -31,8 +31,20 @@ async function writeLocalizedMacDisplayName(resourcesDir: string, channel: PawWo
 
 const repositoryUrl = (channel: PawWorkChannel) => `https://github.com/Astro-Han/${getPublishConfig(channel)?.repo ?? "pawwork"}`
 
-const getBase = (channel: PawWorkChannel): Configuration => ({
-  artifactName: "pawwork-${os}-${arch}-${version}.${ext}",
+function personalBuildFor(channel: PawWorkChannel) {
+  if (channel !== "dev") return undefined
+  const number = process.env.PAWWORK_PERSONAL_BUILD
+  const sha = process.env.PAWWORK_PERSONAL_COMMIT
+  if (!number && !sha) return undefined
+  if (!number || !/^[1-9]\d*\.[1-9]\d*$/.test(number) || !sha || !/^[a-f0-9]{40}$/.test(sha)) {
+    throw new Error("Invalid PawWork personal build metadata")
+  }
+  return { number, sha: sha.slice(0, 7) }
+}
+
+const getBase = (channel: PawWorkChannel, personalBuild = personalBuildFor(channel)): Configuration => ({
+  artifactName: "pawwork-${os}-${arch}-${version}" +
+    (personalBuild ? `-dev.${personalBuild.number}.${personalBuild.sha}` : "") + ".${ext}",
   // The plain-Node sidecar needs real dependency paths. An app.asar.unpacked
   // directory also triggers node-pty's ASAR rewrite a second time.
   asar: false,
@@ -74,6 +86,7 @@ const getBase = (channel: PawWorkChannel): Configuration => ({
     // `--delete-app-data` does RMDir /r "$APPDATA\<name>". Keep nothing of ours
     // under %APPDATA%\pawwork.
     name: PAWWORK_PACKAGE_NAME,
+    ...(personalBuild ? { pawworkPersonalBuild: personalBuild } : {}),
     repository: { type: "git", url: repositoryUrl(channel) },
   },
   extraResources: [

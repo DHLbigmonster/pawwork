@@ -25,6 +25,8 @@ jobs:
     env:
       OPENCODE_CHANNEL: dev
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      PAWWORK_PERSONAL_BUILD: ${{ github.run_number }}.${{ github.run_attempt }}
+      PAWWORK_PERSONAL_COMMIT: ${{ github.sha }}
     steps:
       - name: Check out the selected branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,6 +48,9 @@ jobs:
 
       - name: Install frozen dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Audit dependency graph before packaging
+        run: pnpm audit --audit-level high
 
       - name: Check types, lint and tests
         run: |
@@ -86,7 +91,7 @@ jobs:
       - name: Upload personal installer
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
-          name: pawwork-personal-mac-arm64-${{ github.run_id }}
+          name: pawwork-personal-mac-arm64-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
           retention-days: 14
           path: |
@@ -98,13 +103,14 @@ jobs:
         working-directory: packages/desktop-electron/dist
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: chatgpt-mac-arm64-${{ github.run_id }}
+          RELEASE_TAG: chatgpt-mac-arm64-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
           notes_file="$RUNNER_TEMP/pawwork-personal-release.md"
           cat > "$notes_file" <<EOF
           Personal Apple Silicon Mac build with ChatGPT / Codex sign-in.
 
+          Personal build: $PAWWORK_PERSONAL_BUILD
           Source commit: $GITHUB_SHA
 
           Open the DMG and drag PawWork Dev.app into Applications. This dev build
@@ -118,7 +124,7 @@ jobs:
           else
             gh release create "$RELEASE_TAG" *.dmg *.zip SHA256SUMS.txt \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-              --title "PawWork ChatGPT · Apple Silicon · $GITHUB_RUN_NUMBER" \
+              --title "PawWork ChatGPT · Apple Silicon · $PAWWORK_PERSONAL_BUILD" \
               --notes-file "$notes_file"
           fi
           echo "Download: https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"

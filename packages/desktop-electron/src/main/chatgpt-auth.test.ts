@@ -32,6 +32,11 @@ test("device authorization through the real gateway stores a grant readable by t
     registerAdapter: (_routes: string[], adapter: unknown) => { modelAdapter = adapter; return { replace: noop } },
     registerConfigurableProviders: () => ({ replace: noop }),
     registerModelDiscovery: noop,
+    listModels: (provider: string) => modelAdapter.listModels(provider),
+    async *stream(options: any) {
+      const prepared = await modelAdapter.prepareCall(options.provider, options.model)
+      yield* prepared.stream(options)
+    },
   })
   const requests: string[] = []
   const tokenGrants: string[] = []
@@ -76,6 +81,7 @@ test("device authorization through the real gateway stores a grant readable by t
     expect(api.matches("pawworkChatGpt/status")).toBe(true)
     expect(api.matches("pawworkChatGpt/engine")).toBe(false)
     expect((await call("status")).configured).toBe(false)
+    expect(await call("testConnection", { model: "unused" })).toEqual({ code: "AUTH" })
     await call("start", { method: "device_code" })
     await expect.poll(async () => (await call("status")).phase).toBe("authorized")
     const status = await call("status")
@@ -92,6 +98,8 @@ test("device authorization through the real gateway stores a grant readable by t
     expect(record.payload).toMatchObject({ type: "oauth", access: accessToken, refresh: "test-refresh", accountId: "test-account" })
     const models = await modelAdapter.listModels("openai-codex")
     expect(models.length).toBeGreaterThan(0)
+    expect((await call("models")).models).toContain(models[0].id)
+    expect(await call("testConnection", { model: models[0].id })).toEqual({ code: "EMPTY" })
     const prepared = await modelAdapter.prepareCall("openai-codex", models[0].id)
     const chunks = []
     for await (const chunk of prepared.stream({ provider: "openai-codex", model: models[0].id, messages: [{ role: "user", content: [{ type: "text", text: "Hello" }] }] })) chunks.push(chunk)
