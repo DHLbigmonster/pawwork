@@ -8,6 +8,8 @@
 
 [English](README.md) · [官网](https://pawwork.ai)
 
+**这个个人 fork：** 使用 ChatGPT / Codex 登录，请看[个人版安装与同步指南](docs/INSTALL_CHATGPT_MAC_CN.md)。上方徽章指向上游正式版，不是这个 Dev 安装包。
+
 爪印把 DSH 的智能体运行时装配成一个可以直接交给普通人使用的桌面应用。联网搜索和 Office 文档能力都已经接好，填好模型 Key 之后就是：选个文件夹，用大白话说要做什么。
 
 它是 [Codex App](https://openai.com/codex/) 和 [Claude Cowork](https://www.anthropic.com/product/claude-cowork) 的开源替代——面向日常的文档、表格、资料整理和文件处理，而不只是浏览器里聊天或 IDE 里写代码。

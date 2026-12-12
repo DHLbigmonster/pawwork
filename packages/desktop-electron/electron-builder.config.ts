@@ -31,8 +31,22 @@ async function writeLocalizedMacDisplayName(resourcesDir: string, channel: PawWo
 
 const repositoryUrl = (channel: PawWorkChannel) => `https://github.com/Astro-Han/${getPublishConfig(channel)?.repo ?? "pawwork"}`
 
-const getBase = (channel: PawWorkChannel): Configuration => ({
-  artifactName: "pawwork-${os}-${arch}-${version}.${ext}",
+function personalBuildFor(channel: PawWorkChannel) {
+  if (channel !== "dev") return undefined
+  const number = process.env.PAWWORK_PERSONAL_BUILD
+  const sha = process.env.PAWWORK_PERSONAL_COMMIT
+  if (number === undefined && sha === undefined) return undefined
+  // Make provenance opt-in: a versioned local build can name its base commit,
+  // but unrelated or unlabelled builds must not be stamped using an inferred HEAD.
+  if (!number || !/^(?:[1-9]\d*\.[1-9]\d*|local\.\d{8})$/.test(number) || !sha || !/^[a-f0-9]{40}$/.test(sha)) {
+    throw new Error("Invalid PawWork personal build metadata: set PAWWORK_PERSONAL_BUILD to N.N or local.YYYYMMDD and PAWWORK_PERSONAL_COMMIT to a full 40-character Git SHA")
+  }
+  return { number, sha }
+}
+
+const getBase = (channel: PawWorkChannel, personalBuild = personalBuildFor(channel)): Configuration => ({
+  artifactName: "pawwork-${os}-${arch}-${version}" +
+    (personalBuild ? `-dev.${personalBuild.number}.${personalBuild.sha.slice(0, 7)}` : "") + ".${ext}",
   // The plain-Node sidecar needs real dependency paths. An app.asar.unpacked
   // directory also triggers node-pty's ASAR rewrite a second time.
   asar: false,
@@ -74,6 +88,7 @@ const getBase = (channel: PawWorkChannel): Configuration => ({
     // `--delete-app-data` does RMDir /r "$APPDATA\<name>". Keep nothing of ours
     // under %APPDATA%\pawwork.
     name: PAWWORK_PACKAGE_NAME,
+    ...(personalBuild ? { pawworkPersonalBuild: personalBuild } : {}),
     repository: { type: "git", url: repositoryUrl(channel) },
   },
   extraResources: [

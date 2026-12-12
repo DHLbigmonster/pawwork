@@ -42,13 +42,16 @@ jobs:
         run: pnpm audit --audit-level high
 
   package_smoke:
+    # This personal fork already packages and smokes arm64 on relevant pushes.
+    # Keep the complete platform matrix for PRs, manual runs, and upstream.
+    if: github.repository != 'DHLbigmonster/pawwork' || github.event_name != 'push'
     name: desktop / ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: macOS arm64
-            runner: macos-14
+            runner: macos-15
             platform: darwin
             arch: arm64
             builder_args: --mac dir --arm64 --publish never --config electron-builder.config.ts --config.mac.identity=- --config.mac.notarize=false
@@ -121,7 +124,7 @@ jobs:
 
   desktop_smoke:
     name: desktop-smoke
-    if: always()
+    if: always() && (github.repository != 'DHLbigmonster/pawwork' || github.event_name != 'push')
     needs: [package_smoke]
     runs-on: ubuntu-latest
     steps:

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest"
+import { afterEach, describe, expect, test, vi } from "vitest"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -36,6 +36,7 @@ function macAfterPackContext(
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -81,6 +82,52 @@ describe("electron builder app-update config", () => {
     expect(getPublishConfig("dev")).toBeUndefined()
     const prod = getPublishConfig("prod")
     expect(prod).toMatchObject({ provider: "github", owner: "Astro-Han", repo: "pawwork", channel: "latest-v2" })
+  })
+
+  const fullCommit = "0123456789abcdef0123456789abcdef01234567"
+
+  test.each(["6.2", "local.20261212"])("labels personal Dev build %s with the full manifest SHA", (number) => {
+    vi.stubEnv("PAWWORK_PERSONAL_BUILD", number)
+    vi.stubEnv("PAWWORK_PERSONAL_COMMIT", fullCommit)
+
+    const dev = createConfig("dev")
+    expect(dev.appId).toBe("ai.pawwork.desktop.dev")
+    expect(dev.productName).toBe("PawWork Dev")
+    expect(dev.publish).toBeUndefined()
+    expect(dev.artifactName).toBe(`pawwork-\${os}-\${arch}-\${version}-dev.${number}.0123456.\${ext}`)
+    expect(dev.extraMetadata).toMatchObject({ pawworkPersonalBuild: { number, sha: fullCommit } })
+  })
+
+  test("leaves unlabelled Dev builds unchanged", () => {
+    vi.stubEnv("PAWWORK_PERSONAL_BUILD", undefined)
+    vi.stubEnv("PAWWORK_PERSONAL_COMMIT", undefined)
+    const dev = createConfig("dev")
+    expect(dev.artifactName).toBe("pawwork-${os}-${arch}-${version}.${ext}")
+    expect(dev.extraMetadata).not.toHaveProperty("pawworkPersonalBuild")
+  })
+
+  test.each([
+    [undefined, fullCommit],
+    ["6.2", undefined],
+    ["6.2", "0123456"],
+    ["6.2", "g".repeat(40)],
+    ["0.2", fullCommit],
+    ["local.2026-12-12", fullCommit],
+    ["", ""],
+  ])("rejects incomplete or malformed personal Dev build metadata (%s, %s)", (number, sha) => {
+    vi.stubEnv("PAWWORK_PERSONAL_BUILD", number)
+    vi.stubEnv("PAWWORK_PERSONAL_COMMIT", sha)
+    expect(() => createConfig("dev")).toThrow("Invalid PawWork personal build metadata")
+  })
+
+  test.each(["6.2", "malformed"])("ignores personal metadata in production (%s)", (number) => {
+    vi.stubEnv("PAWWORK_PERSONAL_BUILD", number)
+    vi.stubEnv("PAWWORK_PERSONAL_COMMIT", fullCommit)
+    const prod = createConfig("prod")
+    expect(prod.appId).toBe("ai.pawwork.desktop")
+    expect(prod.artifactName).toBe("pawwork-${os}-${arch}-${version}.${ext}")
+    expect(prod.publish).toEqual(getPublishConfig("prod"))
+    expect(prod.extraMetadata).not.toHaveProperty("pawworkPersonalBuild")
   })
 
   test("mac packaging enables a localized display name", () => {

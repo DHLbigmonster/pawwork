@@ -26,6 +26,14 @@ target
 __pycache__/
 *.pyc
 
+# Personal installer artifacts and local-only PawWork data; never publish them with source.
+*.app/
+*.dmg
+/.upgrade-tools/
+/.pawwork/
+/upgrade-backups/
+.credentials.yaml
+
 # Local dev files
 opencode-dev
 UPCOMING_CHANGELOG.md

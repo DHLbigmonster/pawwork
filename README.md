@@ -8,6 +8,8 @@
 
 [中文说明](README_CN.md) · [Website](https://pawwork.ai)
 
+**Personal Mac fork:** use the [personal installation and sync guide](docs/INSTALL_CHATGPT_MAC_CN.md) for ChatGPT / Codex sign-in. The badges above link to the upstream product, not this Dev build.
+
 PawWork turns a DSH agent runtime into a desktop application you could hand to someone who has never opened a terminal. Built-in web search and Office document skills are already wired up, so once you have added a model key the first run is: open the app, choose a folder, describe the work in plain language.
 
 It is an open alternative to [Codex App](https://openai.com/codex/) and [Claude Cowork](https://www.anthropic.com/product/claude-cowork) — for everyday document, spreadsheet, research, and file work, not only browser chat or IDE coding.

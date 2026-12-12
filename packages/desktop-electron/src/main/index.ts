@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { homedir } from "node:os"
@@ -283,6 +283,7 @@ function setupApp() {
         return
       }
 
+      configurePersonalAboutPanel()
       app.setAsDefaultProtocolClient("pawwork")
       setDockIcon()
       setupAutoUpdater()
@@ -305,6 +306,19 @@ function setupApp() {
       logger.error("app initialization failed", error)
       app.exit(1)
     })
+}
+
+function configurePersonalAboutPanel() {
+  if (process.platform !== "darwin" || appChannel !== "dev" || !app.isPackaged) return
+  try {
+    const { pawworkPersonalBuild: build } = JSON.parse(readFileSync(join(app.getAppPath(), "package.json"), "utf8"))
+    if (typeof build?.number !== "string" || !/^(?:[1-9]\d*\.[1-9]\d*|local\.\d{8})$/.test(build.number)) return
+    if (typeof build.sha !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{7})$/.test(build.sha)) return
+    // Read both full SHAs and the abbreviated field from older personal builds.
+    app.setAboutPanelOptions({ applicationVersion: app.getVersion(), version: `${build.number} · ${build.sha.slice(0, 7)}` })
+  } catch {
+    // An unavailable or malformed optional manifest must not stop startup.
+  }
 }
 
 function readyProductStateFor(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
