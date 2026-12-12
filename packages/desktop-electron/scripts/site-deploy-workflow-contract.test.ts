@@ -33,7 +33,7 @@ describe("site deploy workflow", () => {
     expect(deploy).toBeGreaterThan(install)
     expect(packageJson.devDependencies?.wrangler).toMatch(/^\d+\.\d+\.\d+$/)
     expect(steps[deploy]).toMatchObject({
-      if: "github.ref == 'refs/heads/main'",
+      if: "github.repository == 'Astro-Han/pawwork' && github.ref == 'refs/heads/main'",
       env: {
         CLOUDFLARE_API_TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}",
         CLOUDFLARE_ACCOUNT_ID: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
